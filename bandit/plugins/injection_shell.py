@@ -13,13 +13,80 @@ from bandit.core import test_properties as test
 # or one of our path delimiter characters (/, \, .)
 full_path_match = re.compile(r"^(?:[A-Za-z](?=\:)|[\\\/\.])")
 
+# Position of the ``shell`` parameter in subprocess.Popen's signature. The
+# other subprocess wrappers (call, check_call, check_output, run) only accept
+# it through ``**kwargs``, so a positional ``shell`` argument is only possible
+# for Popen itself.
+SUBPROCESS_SHELL_ARG_POSITION = 8
+
+# os.exec*/os.spawn* take a mode/path argument before the command, so the
+# command is their second positional parameter.
+_COMMAND_AT_SECOND_POSITION = (
+    "os.execl",
+    "os.execle",
+    "os.execlp",
+    "os.execlpe",
+    "os.execv",
+    "os.execve",
+    "os.execvp",
+    "os.execvpe",
+    "os.spawnl",
+    "os.spawnle",
+    "os.spawnlp",
+    "os.spawnlpe",
+    "os.spawnv",
+    "os.spawnve",
+    "os.spawnvp",
+    "os.spawnvpe",
+)
+
+
+def _is_static_command(node):
+    """Determine whether a command argument is fully static.
+
+    A command is static when it is a literal string constant, or a
+    list/tuple/set made up entirely of such constants. The way the command is
+    passed (a single string versus an argument sequence) does not change the
+    underlying injection risk, so equivalent forms must be judged alike.
+    """
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return bool(node.elts) and all(
+            isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            for elt in node.elts
+        )
+    return False
+
+
+def _get_command_node(context):
+    """Return the AST node holding the command, regardless of call form.
+
+    Covers the positional ``args``/``cmd`` parameter as well as the keyword
+    forms ``args=...`` and ``cmd=...`` so that equivalent invocations are
+    handled consistently. Returns ``None`` when the command cannot be located,
+    for example when it is supplied through starred or ``**kwargs`` expansion.
+    """
+    call = context.node
+    for keyword in call.keywords:
+        if keyword.arg in ("args", "cmd", "file", "path"):
+            return keyword.value
+    position = (
+        1
+        if context.call_function_name_qual in _COMMAND_AT_SECOND_POSITION
+        else 0
+    )
+    positional = [
+        arg for arg in call.args if not isinstance(arg, ast.Starred)
+    ]
+    if len(positional) > position:
+        return positional[position]
+    return None
+
 
 def _evaluate_shell_call(context):
-    no_formatting = isinstance(
-        context.node.args[0], ast.Constant
-    ) and isinstance(context.node.args[0].value, str)
-
-    if no_formatting:
+    command_node = _get_command_node(context)
+    if command_node is not None and _is_static_command(command_node):
         return bandit.LOW
     else:
         return bandit.HIGH
@@ -78,29 +145,56 @@ def gen_config(name):
         }
 
 
-def has_shell(context):
+def _shell_value_is_true(val):
+    """Evaluate the truthiness of a value passed as the ``shell`` argument."""
+    if isinstance(val, ast.Constant) and (
+        isinstance(val.value, int)
+        or isinstance(val.value, float)
+        or isinstance(val.value, complex)
+    ):
+        return bool(val.value)
+    elif isinstance(val, ast.List):
+        return bool(val.elts)
+    elif isinstance(val, ast.Dict):
+        return bool(val.keys)
+    elif isinstance(val, ast.Name) and val.id in ["False", "None"]:
+        return False
+    elif isinstance(val, ast.Constant):
+        return val.value
+    else:
+        return True
+
+
+def has_shell(context, config=None):
     keywords = context.node.keywords
     result = False
     if "shell" in context.call_keywords:
         for key in keywords:
             if key.arg == "shell":
-                val = key.value
-                if isinstance(val, ast.Constant) and (
-                    isinstance(val.value, int)
-                    or isinstance(val.value, float)
-                    or isinstance(val.value, complex)
-                ):
-                    result = bool(val.value)
-                elif isinstance(val, ast.List):
-                    result = bool(val.elts)
-                elif isinstance(val, ast.Dict):
-                    result = bool(val.keys)
-                elif isinstance(val, ast.Name) and val.id in ["False", "None"]:
-                    result = False
-                elif isinstance(val, ast.Constant):
-                    result = val.value
-                else:
-                    result = True
+                result = _shell_value_is_true(key.value)
+    elif config and context.call_function_name_qual in config.get(
+        "subprocess", []
+    ):
+        # The checks below only apply to the known subprocess functions, whose
+        # call semantics bandit understands. Other functions (handled by B604)
+        # may define their own parameters and must not be guessed at.
+        if (
+            context.call_function_name_qual == "subprocess.Popen"
+            and len(context.node.args) > SUBPROCESS_SHELL_ARG_POSITION
+            and not isinstance(
+                context.node.args[SUBPROCESS_SHELL_ARG_POSITION], ast.Starred
+            )
+        ):
+            # subprocess.Popen accepts ``shell`` as its ninth positional
+            # parameter, so Popen("ls", ..., True) is equivalent to
+            # Popen("ls", ..., shell=True) and must not evade detection.
+            result = _shell_value_is_true(
+                context.node.args[SUBPROCESS_SHELL_ARG_POSITION]
+            )
+        elif any(key.arg is None for key in keywords):
+            # A **kwargs expansion may carry shell=True and cannot be ruled
+            # out, so treat the call conservatively as using a shell.
+            result = True
     return result
 
 
@@ -205,10 +299,18 @@ def subprocess_popen_with_shell_equals_true(context, config):
     .. versionchanged:: 1.7.3
         CWE information added
 
+    .. versionchanged:: 1.8.0
+        Equivalent call forms are now judged alike: a command given as a
+        literal argument sequence (list/tuple/set) or through a keyword
+        argument is treated the same as a literal string, while dynamic
+        commands cannot evade detection by switching call form. Positional
+        and ``**kwargs`` ``shell`` arguments are also recognized.
+
     """  # noqa: E501
     if config and context.call_function_name_qual in config["subprocess"]:
-        if has_shell(context):
-            if len(context.call_args) > 0:
+        if has_shell(context, config):
+            command_node = _get_command_node(context)
+            if command_node is not None:
                 sev = _evaluate_shell_call(context)
                 if sev == bandit.LOW:
                     return bandit.Issue(
@@ -304,9 +406,13 @@ def subprocess_without_shell_equals_true(context, config):
     .. versionchanged:: 1.7.3
         CWE information added
 
+    .. versionchanged:: 1.8.0
+        Positional and ``**kwargs`` ``shell`` arguments are recognized, so
+        calls cannot avoid the check by passing ``shell`` positionally.
+
     """  # noqa: E501
     if config and context.call_function_name_qual in config["subprocess"]:
-        if not has_shell(context):
+        if not has_shell(context, config):
             return bandit.Issue(
                 severity=bandit.LOW,
                 confidence=bandit.HIGH,
@@ -482,9 +588,15 @@ def start_process_with_a_shell(context, config):
     .. versionchanged:: 1.7.3
         CWE information added
 
+    .. versionchanged:: 1.8.0
+        The command is located regardless of whether it is passed
+        positionally or as an ``args``/``cmd`` keyword argument, and literal
+        argument sequences are treated like literal strings.
+
     """  # noqa: E501
     if config and context.call_function_name_qual in config["shell"]:
-        if len(context.call_args) > 0:
+        command_node = _get_command_node(context)
+        if command_node is not None:
             sev = _evaluate_shell_call(context)
             if sev == bandit.LOW:
                 return bandit.Issue(
@@ -679,28 +791,37 @@ def start_process_with_partial_path(context, config):
     .. versionchanged:: 1.7.3
         CWE information added
 
+    .. versionchanged:: 1.8.0
+        Keyword command arguments and tuple sequences are handled, and the
+        command position of ``os.exec*``/``os.spawn*`` calls is honored so
+        their executable is inspected instead of the mode argument.
+
     """
 
-    if config and len(context.call_args):
-        if (
+    command_node = _get_command_node(context)
+    if (
+        config
+        and command_node is not None
+        and (
             context.call_function_name_qual in config["subprocess"]
             or context.call_function_name_qual in config["shell"]
             or context.call_function_name_qual in config["no_shell"]
-        ):
-            node = context.node.args[0]
-            # some calls take an arg list, check the first part
-            if isinstance(node, ast.List) and node.elts:
-                node = node.elts[0]
+        )
+    ):
+        node = command_node
+        # some calls take an arg list, check the first part
+        if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+            node = node.elts[0]
 
-            # make sure the param is a string literal and not a var name
-            if (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and not full_path_match.match(node.value)
-            ):
-                return bandit.Issue(
-                    severity=bandit.LOW,
-                    confidence=bandit.HIGH,
-                    cwe=issue.Cwe.OS_COMMAND_INJECTION,
-                    text="Starting a process with a partial executable path",
-                )
+        # make sure the param is a string literal and not a var name
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and not full_path_match.match(node.value)
+        ):
+            return bandit.Issue(
+                severity=bandit.LOW,
+                confidence=bandit.HIGH,
+                cwe=issue.Cwe.OS_COMMAND_INJECTION,
+                text="Starting a process with a partial executable path",
+            )

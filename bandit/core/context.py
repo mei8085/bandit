@@ -251,14 +251,23 @@ class Context:
         """Get the line number for a specific named argument
 
         In case the call is split over multiple lines, get the correct one for
-        the argument.
+        the argument. When the argument is not passed as an explicit keyword
+        (for example it is given positionally or through a **kwargs
+        expansion), fall back to the line of the call itself so that an issue
+        always has a valid location.
+
         :param argument_name: A string - name of the argument to look for
-        :return: Integer - the line number of the found argument, or -1
+        :return: Integer - the line number of the found argument, or the call
+                 line, or None if no call node is available
         """
         if hasattr(self.node, "keywords"):
             for key in self.node.keywords:
                 if key.arg == argument_name:
                     return key.value.lineno
+        call = self._context.get("call")
+        if hasattr(call, "lineno"):
+            return call.lineno
+        return None
 
     def get_call_arg_at_position(self, position_num):
         """Returns positional argument at the specified position (if it exists)

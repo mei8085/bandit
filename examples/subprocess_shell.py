@@ -58,3 +58,19 @@ subprocess.call(command, shell=0)
 subprocess.call(command, shell=[])
 subprocess.call(command, shell={})
 subprocess.call(command, shell=None)
+
+# Equivalent call forms must not change the injection risk assessment.
+# Static argument sequences are as safe as static string commands (LOW):
+subprocess.Popen(['/bin/ls', '-l'], shell=True)
+subprocess.Popen(('/bin/ls', '-l'), shell=True)
+# Sequences containing dynamic input stay HIGH, like dynamic strings:
+subprocess.Popen(['/bin/ls', command], shell=True)
+# The command keyword form is equivalent to the positional one:
+subprocess.Popen(args='/bin/ls -l', shell=True)
+subprocess.Popen(args=command, shell=True)
+# shell passed positionally (ninth Popen parameter) cannot evade detection:
+subprocess.Popen('/bin/ls -l', -1, None, None, None, None, None, True, True)
+subprocess.Popen(command, -1, None, None, None, None, None, True, True)
+# A **kwargs expansion may carry shell=True and is treated conservatively:
+subprocess.Popen('/bin/ls -l', **options)
+subprocess.Popen(command, **options)

@@ -462,8 +462,8 @@ class FunctionalTests(testtools.TestCase):
     def test_subprocess_shell(self):
         """Test for `subprocess.Popen` with `shell=True`."""
         expect = {
-            "SEVERITY": {"UNDEFINED": 0, "LOW": 24, "MEDIUM": 1, "HIGH": 11},
-            "CONFIDENCE": {"UNDEFINED": 0, "LOW": 1, "MEDIUM": 0, "HIGH": 35},
+            "SEVERITY": {"UNDEFINED": 0, "LOW": 29, "MEDIUM": 1, "HIGH": 15},
+            "CONFIDENCE": {"UNDEFINED": 0, "LOW": 1, "MEDIUM": 0, "HIGH": 44},
         }
         self.check_example("subprocess_shell.py", expect)
 
@@ -478,8 +478,8 @@ class FunctionalTests(testtools.TestCase):
     def test_wildcard_injection(self):
         """Test for wildcard injection in shell commands."""
         expect = {
-            "SEVERITY": {"UNDEFINED": 0, "LOW": 10, "MEDIUM": 0, "HIGH": 4},
-            "CONFIDENCE": {"UNDEFINED": 0, "LOW": 0, "MEDIUM": 5, "HIGH": 9},
+            "SEVERITY": {"UNDEFINED": 0, "LOW": 11, "MEDIUM": 0, "HIGH": 4},
+            "CONFIDENCE": {"UNDEFINED": 0, "LOW": 0, "MEDIUM": 5, "HIGH": 10},
         }
         self.check_example("wildcard-injection.py", expect)
 

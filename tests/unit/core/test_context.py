@@ -197,6 +197,16 @@ class ContextTests(testtools.TestCase):
         actual_lineno = new_context.get_lineno_for_call_arg("spam")
         self.assertEqual(expected_lineno, actual_lineno)
 
+        # When the argument is not passed as a keyword (e.g. positionally or
+        # via **kwargs), the call's own line is reported so issues keep a
+        # valid location.
+        call_lineno = 7
+        ref_call = mock.Mock(keywords=[keyword1], lineno=call_lineno)
+        new_context = context.Context(context_object=dict(call=ref_call))
+        self.assertEqual(
+            call_lineno, new_context.get_lineno_for_call_arg("eggs")
+        )
+
         new_context = context.Context()
         missing_lineno = new_context.get_lineno_for_call_arg("eggs")
         self.assertIsNone(missing_lineno)
