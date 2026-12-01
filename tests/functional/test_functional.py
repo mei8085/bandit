@@ -856,6 +856,25 @@ class FunctionalTests(testtools.TestCase):
         }
         self.check_example("pyghmi.py", expect)
 
+    def test_blacklist_multiple_imports_keep_identities(self):
+        """Each finding of a multi-import statement keeps its own check id.
+
+        A nosec naming one check (B403) must not suppress the other finding
+        on the same line (B404), and a module sharing a prefix with a
+        blacklisted module (Crypto.CipherXYZ vs Crypto.Cipher) must not be
+        flagged.
+        """
+        expect = {
+            "SEVERITY": {"UNDEFINED": 0, "LOW": 2, "MEDIUM": 0, "HIGH": 2},
+            "CONFIDENCE": {"UNDEFINED": 0, "LOW": 0, "MEDIUM": 0, "HIGH": 4},
+        }
+        expect_stats = {"nosec": 0, "skipped_tests": 1}
+        self.check_example("blacklist_imports_multiple.py", expect)
+        self.check_metrics("blacklist_imports_multiple.py", expect_stats)
+
+        test_ids = {r.test_id for r in self.b_mgr.get_issue_list()}
+        self.assertEqual({"B401", "B404", "B413"}, test_ids)
+
     def test_snmp_security_check(self):
         """Test insecure and weak crypto usage of SNMP."""
         expect = {

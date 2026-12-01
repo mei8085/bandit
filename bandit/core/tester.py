@@ -52,56 +52,33 @@ class BanditTester:
                 else:
                     result = test(context)
 
-                if result is not None:
-                    nosec_tests_to_skip = self._get_nosecs_from_contexts(
-                        temp_context, test_result=result
-                    )
+                # A test may report more than one issue for a single node
+                # (for example an import statement blacklisted by several
+                # checks). Normalize the return value so every finding keeps
+                # its own identity and can be suppressed independently.
+                if result is None:
+                    results = []
+                elif isinstance(result, list):
+                    results = result
+                else:
+                    results = [result]
 
-                    if isinstance(temp_context["filename"], bytes):
-                        result.fname = temp_context["filename"].decode("utf-8")
-                    else:
-                        result.fname = temp_context["filename"]
-                    result.fdata = temp_context["file_data"]
-
-                    if result.lineno is None:
-                        result.lineno = temp_context["lineno"]
-                    if result.linerange == []:
-                        result.linerange = temp_context["linerange"]
-                    if result.col_offset == -1:
-                        result.col_offset = temp_context["col_offset"]
-                    result.end_col_offset = temp_context.get(
-                        "end_col_offset", 0
-                    )
-                    result.test = name
-                    if result.test_id == "":
-                        result.test_id = test._test_id
-
-                    # don't skip the test if there was no nosec comment
-                    if nosec_tests_to_skip is not None:
-                        # If the set is empty then it means that nosec was
-                        # used without test number -> update nosecs counter.
-                        # If the test id is in the set of tests to skip,
-                        # log and increment the skip by test count.
-                        if not nosec_tests_to_skip:
-                            LOG.debug("skipped, nosec without test number")
+                if results:
+                    # A blanket nosec (one without test ids) suppresses every
+                    # finding on the line, but the nosec metric counts the
+                    # comment itself, so it is noted at most once per test
+                    # invocation regardless of how many findings there are.
+                    blanket_nosec_noted = False
+                    for result in results:
+                        scores, suppressed = self._process_result(
+                            result, test, name, temp_context, scores
+                        )
+                        if (
+                            suppressed == "blanket-nosec"
+                            and not blanket_nosec_noted
+                        ):
                             self.metrics.note_nosec()
-                            continue
-                        if result.test_id in nosec_tests_to_skip:
-                            LOG.debug(
-                                f"skipped, nosec for test {result.test_id}"
-                            )
-                            self.metrics.note_skipped_test()
-                            continue
-
-                    self.results.append(result)
-
-                    LOG.debug("Issue identified by %s: %s", name, result)
-                    sev = constants.RANKING.index(result.severity)
-                    val = constants.RANKING_VALUES[result.severity]
-                    scores["SEVERITY"][sev] += val
-                    con = constants.RANKING.index(result.confidence)
-                    val = constants.RANKING_VALUES[result.confidence]
-                    scores["CONFIDENCE"][con] += val
+                            blanket_nosec_noted = True
                 else:
                     nosec_tests_to_skip = self._get_nosecs_from_contexts(
                         temp_context
@@ -123,6 +100,68 @@ class BanditTester:
                     raise
         LOG.debug("Returning scores: %s", scores)
         return scores
+
+    def _process_result(self, result, test, name, temp_context, scores):
+        """Record a single issue, honoring per-test nosec suppressions.
+
+        Suppression is evaluated against the issue's own test id so that a
+        nosec comment targeting one finding does not hide other findings
+        produced by the same statement.
+
+        :param result: the issue reported by the test
+        :param test: the test plugin that produced the issue
+        :param name: the test function name
+        :param temp_context: raw context dictionary for the node
+        :param scores: running severity/confidence scores to update
+        :return: a tuple of the updated scores and a suppression marker,
+                 one of None (reported), "blanket-nosec" (nosec without a
+                 test id) or "test-nosec" (nosec naming the issue's test id)
+        """
+        nosec_tests_to_skip = self._get_nosecs_from_contexts(
+            temp_context, test_result=result
+        )
+
+        if isinstance(temp_context["filename"], bytes):
+            result.fname = temp_context["filename"].decode("utf-8")
+        else:
+            result.fname = temp_context["filename"]
+        result.fdata = temp_context["file_data"]
+
+        if result.lineno is None:
+            result.lineno = temp_context["lineno"]
+        if result.linerange == []:
+            result.linerange = temp_context["linerange"]
+        if result.col_offset == -1:
+            result.col_offset = temp_context["col_offset"]
+        result.end_col_offset = temp_context.get("end_col_offset", 0)
+        result.test = name
+        if result.test_id == "":
+            result.test_id = test._test_id
+
+        # don't skip the test if there was no nosec comment
+        if nosec_tests_to_skip is not None:
+            # If the set is empty then it means that nosec was
+            # used without test number -> the caller updates the nosecs
+            # counter. If the test id is in the set of tests to skip,
+            # log and increment the skip by test count.
+            if not nosec_tests_to_skip:
+                LOG.debug("skipped, nosec without test number")
+                return scores, "blanket-nosec"
+            if result.test_id in nosec_tests_to_skip:
+                LOG.debug(f"skipped, nosec for test {result.test_id}")
+                self.metrics.note_skipped_test()
+                return scores, "test-nosec"
+
+        self.results.append(result)
+
+        LOG.debug("Issue identified by %s: %s", name, result)
+        sev = constants.RANKING.index(result.severity)
+        val = constants.RANKING_VALUES[result.severity]
+        scores["SEVERITY"][sev] += val
+        con = constants.RANKING.index(result.confidence)
+        val = constants.RANKING_VALUES[result.confidence]
+        scores["CONFIDENCE"][con] += val
+        return scores, None
 
     def _get_nosecs_from_contexts(self, context, test_result=None):
         """Use context and optional test result to get set of tests to skip.

@@ -45,6 +45,17 @@ Items in the data lists are Python dictionaries with the following structure:
 A utility method bandit.blacklists.utils.build_conf_dict is provided to aid
 building these dictionaries.
 
+A single statement may match more than one blacklist check. In that case each
+match is reported as a separate issue that keeps the check identity (its own
+bandit ID) for reporting, statistics and ``# nosec`` suppression. A ``# nosec``
+comment naming one check therefore suppresses only that finding; the other
+findings on the same statement are still reported.
+
+Qualified names are matched at a module boundary: an import matches when it is
+the blacklisted name itself or one of its dotted submodules. A name that merely
+shares a prefix with a blacklisted name (for example ``Crypto.CipherXYZ`` versus
+the blacklisted ``Crypto.Cipher``) is not considered a match.
+
 :Example:
 
 .. code-block:: none

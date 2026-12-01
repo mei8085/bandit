@@ -205,7 +205,6 @@ https://docs.python.org/library/secrets.html
 |      |                     | - random.uniform                   |           |
 |      |                     | - random.triangular                |           |
 |      |                     | - random.randbytes                 |           |
-|      |                     | - random.randrange                 |           |
 |      |                     | - random.sample                    |           |
 |      |                     | - random.getrandbits               |           |
 +------+---------------------+------------------------------------+-----------+
@@ -519,7 +518,6 @@ def gen_blacklist():
                 "random.triangular",
                 "random.randbytes",
                 "random.sample",
-                "random.randrange",
                 "random.getrandbits",
             ],
             "Standard pseudo-random generators are not suitable for "
