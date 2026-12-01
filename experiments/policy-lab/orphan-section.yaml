@@ -1,0 +1,4 @@
+# B108 not in the include set, yet its parameters are "configured"
+tests: ['B101']
+hardcoded_tmp_directory:
+  tmp_dirs: ['/var/tmp']

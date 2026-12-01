@@ -1,0 +1,5 @@
+[main]	INFO	profile include tests: None
+[main]	INFO	profile exclude tests: B108
+[main]	INFO	cli include tests: B108,B101
+[main]	INFO	cli exclude tests: None
+[main]	ERROR	Non-exclusive include/exclude test sets: {'B108'}

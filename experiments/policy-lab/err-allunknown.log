@@ -1,0 +1,6 @@
+[main]	INFO	profile include tests: B999
+[main]	INFO	profile exclude tests: None
+[main]	INFO	cli include tests: None
+[main]	INFO	cli exclude tests: None
+[extension_loader]	WARNING	Unknown test found in profile: B999
+[main]	ERROR	No tests would be run, please check the profile.

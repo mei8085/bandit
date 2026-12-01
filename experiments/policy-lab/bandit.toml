@@ -1,0 +1,4 @@
+[tool.bandit]
+skips = ["B108"]
+[tool.bandit.hardcoded_tmp_directory]
+tmp_dirs = ["/var/tmp"]

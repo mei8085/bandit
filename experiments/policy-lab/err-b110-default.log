@@ -1,0 +1,13 @@
+Traceback (most recent call last):
+  File "/srv/fb2/mei8085/0669-bandit-12-5ac5c94c/experiments/policy-lab/../../venv/bin/bandit", line 8, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/srv/fb2/mei8085/0669-bandit-12-5ac5c94c/bandit/cli/main.py", line 601, in main
+    b_conf = b_config.BanditConfig(config_file=args.config_file)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/srv/fb2/mei8085/0669-bandit-12-5ac5c94c/bandit/core/config.py", line 69, in __init__
+    self.validate(config_file)
+  File "/srv/fb2/mei8085/0669-bandit-12-5ac5c94c/bandit/core/config.py", line 252, in validate
+    if "profiles" in self._config:
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: argument of type 'NoneType' is not iterable

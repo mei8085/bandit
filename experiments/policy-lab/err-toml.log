@@ -1,0 +1,4 @@
+[main]	INFO	profile include tests: None
+[main]	INFO	profile exclude tests: B108
+[main]	INFO	cli include tests: None
+[main]	INFO	cli exclude tests: None

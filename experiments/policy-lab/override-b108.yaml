@@ -1,0 +1,2 @@
+hardcoded_tmp_directory:
+  tmp_dirs: ['/var/tmp']
