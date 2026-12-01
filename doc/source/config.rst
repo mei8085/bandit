@@ -119,6 +119,22 @@ as an issue.
 
   assert yaml.load("{}") == []  # nosec assert_used
 
+A ``# nosec`` comment is scoped to the statement it is attached to. For a
+statement spanning multiple lines, the comment may be placed on any line of
+that statement, including its closing line. A comment on a line that belongs
+to a different, nested statement only suppresses findings reported on that
+nested statement; it never silences a finding on an enclosing statement.
+
+.. code-block:: python
+
+  # The comment below applies to the nested check_output() call only.
+  # The B602 finding on the enclosing Popen() call is still reported.
+  subprocess.Popen(
+      "/bin/ls",
+      shell=True,
+      stdout=subprocess.check_output(["true"]),  # nosec B603
+  )
+
 -----------------
 Scanning Behavior
 -----------------

@@ -390,7 +390,106 @@ def check_ast_node(name):
     raise TypeError(f"Error: {name} is not a valid node type in AST")
 
 
+def _node_spans_line(node, lineno):
+    """Return whether a node with line information covers ``lineno``."""
+    if not hasattr(node, "lineno"):
+        return False
+    end_lineno = getattr(node, "end_lineno", node.lineno)
+    return node.lineno <= lineno <= end_lineno
+
+
+# Node types that plugins can report findings on (see the ``@test.checks``
+# decorators). Only these nodes can claim a nosec line from an enclosing
+# statement; structural nodes (keyword arguments, comprehension clauses),
+# sub-expressions that are never directly checked (Attribute, BinOp, ...)
+# and leaf nodes (Name, Constant, ...) cannot.
+_NOSEC_OWNER_TYPES = (
+    ast.Assert,
+    ast.Call,
+    ast.ExceptHandler,
+    ast.FunctionDef,
+    ast.Import,
+    ast.ImportFrom,
+)
+if hasattr(ast, "AsyncFunctionDef"):
+    _NOSEC_OWNER_TYPES = _NOSEC_OWNER_TYPES + (ast.AsyncFunctionDef,)
+if hasattr(ast, "ClassDef"):
+    _NOSEC_OWNER_TYPES = _NOSEC_OWNER_TYPES + (ast.ClassDef,)
+# String constants are checked through visit_Str/visit_Bytes. In Python
+# 3.12+ f-strings are represented by JoinedStr/FormattedValue nodes which
+# are visited as strings as well.
+if hasattr(ast, "Constant"):
+    _NOSEC_OWNER_TYPES = _NOSEC_OWNER_TYPES + (ast.Constant,)
+if hasattr(ast, "Str"):
+    _NOSEC_OWNER_TYPES = _NOSEC_OWNER_TYPES + (ast.Str,)
+if hasattr(ast, "Bytes"):
+    _NOSEC_OWNER_TYPES = _NOSEC_OWNER_TYPES + (ast.Bytes,)
+if hasattr(ast, "JoinedStr"):
+    _NOSEC_OWNER_TYPES = _NOSEC_OWNER_TYPES + (ast.JoinedStr,)
+if hasattr(ast, "FormattedValue"):
+    _NOSEC_OWNER_TYPES = _NOSEC_OWNER_TYPES + (ast.FormattedValue,)
+
+
+def _is_nosec_owner(node):
+    return isinstance(node, _NOSEC_OWNER_TYPES)
+
+
+def nosec_owns_line(node, lineno):
+    """Check whether a ``# nosec`` on ``lineno`` belongs to ``node``.
+
+    A nosec comment on a line applies to the node the finding is reported
+    on, not to every enclosing node whose range happens to cover the line.
+    A node therefore does not own a line when a complex checkable
+    descendant (a node type that a plugin can report a finding on, which
+    itself contains further nodes) spans that line: in that case the
+    comment is attached to a nested or sibling statement and must not
+    suppress a finding reported on the enclosing node.
+
+    Leaf checkable nodes (string constants, ...) own the lines they span
+    but never block an enclosing node, so a comment on the closing line of
+    a multi-line string statement still suppresses its finding. Structural
+    nodes (keyword arguments, ...) and unchecked expressions (Attribute,
+    BinOp, ...) are ignored entirely, keeping suppression working for
+    comments on any line of a multi-line statement.
+
+    :param node: AST node a finding is reported on
+    :param lineno: line carrying the nosec comment
+    :return: True when the comment is applicable to ``node``
+    """
+    # A single-line node owns its line regardless of nested expressions.
+    if (
+        hasattr(node, "lineno")
+        and getattr(node, "end_lineno", node.lineno) == node.lineno
+    ):
+        return node.lineno == lineno
+    for child in ast.walk(node):
+        if child is node or not _is_nosec_owner(child):
+            continue
+        # Leaf nodes (including multi-line string constants) cannot claim a
+        # line from an enclosing node; only complex descendants can.
+        if (
+            any(True for _ in ast.iter_child_nodes(child))
+            and _node_spans_line(child, lineno)
+        ):
+            return False
+    return True
+
+
 def get_nosec(nosec_lines, context):
+    """Return the nosec entry applicable to the context's node.
+
+    Only nosec comments whose line belongs to the node the finding is
+    reported on (the innermost complex node spanning the comment's line)
+    are considered. Nodes without line information, such as the synthetic
+    whole-file context, fall back to a direct line lookup.
+    """
+    node = context.get("node")
+    if node is not None and hasattr(node, "lineno"):
+        for lineno in context["linerange"]:
+            if lineno in nosec_lines and nosec_owns_line(node, lineno):
+                return nosec_lines[lineno]
+        return None
+
     for lineno in context["linerange"]:
         nosec = nosec_lines.get(lineno, None)
         if nosec is not None:

@@ -126,16 +126,27 @@ class BanditTester:
 
     def _get_nosecs_from_contexts(self, context, test_result=None):
         """Use context and optional test result to get set of tests to skip.
+
+        Both the line reported by the test result and the lines covered by
+        the checked node are only honored when the node actually owns the
+        comment's line, so a nosec on an unrelated statement can never
+        suppress a finding on an enclosing multi-line statement.
+
         :param context: temp context
         :param test_result: optional test result
         :return: set of tests to skip for the line based on contexts
         """
         nosec_tests_to_skip = set()
-        base_tests = (
-            self.nosec_lines.get(test_result.lineno, None)
-            if test_result
-            else None
-        )
+        node = context.get("node")
+        base_tests = None
+        if test_result:
+            base = self.nosec_lines.get(test_result.lineno, None)
+            if base is not None and (
+                node is None
+                or not hasattr(node, "lineno")
+                or utils.nosec_owns_line(node, test_result.lineno)
+            ):
+                base_tests = base
         context_tests = utils.get_nosec(self.nosec_lines, context)
 
         # if both are none there were no comments

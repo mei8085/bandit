@@ -778,6 +778,25 @@ class FunctionalTests(testtools.TestCase):
         }
         self.check_example("nosec.py", expect)
 
+    def test_nosec_multiline_scope(self):
+        """A nosec must only suppress the finding it is attached to.
+
+        Comments on lines belonging to a nested or sibling statement inside
+        a multi-line statement must not suppress findings reported on the
+        enclosing statement, while comments on any line of the statement
+        itself must keep working.
+        """
+        expect = {
+            "SEVERITY": {"UNDEFINED": 0, "LOW": 6, "MEDIUM": 0, "HIGH": 0},
+            "CONFIDENCE": {"UNDEFINED": 0, "LOW": 0, "MEDIUM": 0, "HIGH": 6},
+        }
+        self.check_example("nosec_multiline_scope.py", expect)
+        expect_stats = {
+            "nosec": 0,
+            "skipped_tests": 4,
+        }
+        self.check_metrics("nosec_multiline_scope.py", expect_stats)
+
     def test_baseline_filter(self):
         issue_text = (
             "A Flask app appears to be run with debug=True, which "

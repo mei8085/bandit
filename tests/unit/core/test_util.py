@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import tempfile
+import textwrap
 
 import testtools
 
@@ -340,3 +341,121 @@ class UtilTests(testtools.TestCase):
 
     def test_check_ast_node_bad_type(self):
         self.assertRaises(TypeError, b_utils.check_ast_node, "walk")
+
+
+class NosecScopeTests(testtools.TestCase):
+    """Tests for scoping of ``# nosec`` comments to their statement."""
+
+    def _parse(self, source):
+        return ast.parse(textwrap.dedent(source).strip())
+
+    def _call_nodes(self, tree):
+        return [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+
+    def test_single_line_nosec(self):
+        tree = self._parse(
+            """
+            subprocess.call(["ls"])  # nosec
+            """
+        )
+        call = self._call_nodes(tree)[0]
+        self.assertTrue(b_utils.nosec_owns_line(call, 1))
+        # A different line is never owned.
+        self.assertFalse(b_utils.nosec_owns_line(call, 2))
+
+    def test_nosec_on_multiline_statement_lines(self):
+        tree = self._parse(
+            """
+            subprocess.Popen(
+                "/bin/ls",
+                shell=True,
+            )
+            """
+        )
+        call = self._call_nodes(tree)[0]
+        # Every line of the multi-line statement belongs to the call, since
+        # no checkable descendant (only constants and keywords) spans them.
+        for lineno in (1, 2, 3, 4):
+            self.assertTrue(
+                b_utils.nosec_owns_line(call, lineno),
+                f"call should own line {lineno}",
+            )
+
+    def test_nosec_on_nested_call_line_does_not_suppress_outer(self):
+        tree = self._parse(
+            """
+            subprocess.Popen(
+                "/bin/ls",
+                shell=True,
+                stdout=subprocess.check_output(["true"]),  # nosec B603
+            )
+            """
+        )
+        outer, inner = self._call_nodes(tree)
+        # The nested call owns its own line and suppresses its own finding.
+        self.assertTrue(b_utils.nosec_owns_line(inner, 4))
+        # ... but a nosec on that line must not suppress the outer call.
+        self.assertFalse(b_utils.nosec_owns_line(outer, 4))
+        # Lines without a checkable descendant still belong to the outer.
+        for lineno in (1, 2, 3, 5):
+            self.assertTrue(
+                b_utils.nosec_owns_line(outer, lineno),
+                f"outer call should own line {lineno}",
+            )
+
+    def test_nosec_on_sibling_statement_does_not_suppress_other(self):
+        tree = self._parse(
+            """
+            x = (
+                subprocess.check_output(["a"])  # nosec B603
+                + subprocess.check_output(["b"])
+            )
+            """
+        )
+        first, second = self._call_nodes(tree)
+        self.assertTrue(b_utils.nosec_owns_line(first, 2))
+        self.assertFalse(b_utils.nosec_owns_line(second, 2))
+        self.assertTrue(b_utils.nosec_owns_line(second, 3))
+
+    def test_get_nosec_scoped_to_owning_node(self):
+        tree = self._parse(
+            """
+            subprocess.Popen(
+                "/bin/ls",
+                shell=True,
+                stdout=subprocess.check_output(["true"]),  # nosec B603
+            )
+            """
+        )
+        outer, inner = self._call_nodes(tree)
+        nosec_lines = {4: {"B603"}}
+        outer_ctx = {"node": outer, "linerange": b_utils.linerange(outer)}
+        inner_ctx = {"node": inner, "linerange": b_utils.linerange(inner)}
+        # The outer call's finding is not suppressed by the nested comment.
+        self.assertIsNone(b_utils.get_nosec(nosec_lines, outer_ctx))
+        # The nested call's own finding is suppressed.
+        self.assertEqual(
+            {"B603"}, b_utils.get_nosec(nosec_lines, inner_ctx)
+        )
+
+    def test_get_nosec_multiline_statement_still_matched(self):
+        tree = self._parse(
+            """
+            subprocess.Popen(
+                "/bin/ls",
+                shell=True,
+            )  # nosec B602
+            """
+        )
+        call = self._call_nodes(tree)[0]
+        nosec_lines = {4: {"B602"}}
+        ctx = {"node": call, "linerange": b_utils.linerange(call)}
+        self.assertEqual({"B602"}, b_utils.get_nosec(nosec_lines, ctx))
+
+    def test_get_nosec_without_node_falls_back_to_line_lookup(self):
+        # Synthetic whole-file style context without an AST node.
+        nosec_lines = {2: set()}
+        ctx = {"node": None, "linerange": [1, 2]}
+        self.assertEqual(set(), b_utils.get_nosec(nosec_lines, ctx))
+        ctx = {"linerange": [1, 2]}
+        self.assertEqual(set(), b_utils.get_nosec(nosec_lines, ctx))
