@@ -929,7 +929,7 @@ class FunctionalTests(testtools.TestCase):
 
     def test_huggingface_unsafe_download(self):
         expect = {
-            "SEVERITY": {"UNDEFINED": 0, "LOW": 0, "MEDIUM": 15, "HIGH": 0},
-            "CONFIDENCE": {"UNDEFINED": 0, "LOW": 0, "MEDIUM": 0, "HIGH": 15},
+            "SEVERITY": {"UNDEFINED": 0, "LOW": 0, "MEDIUM": 23, "HIGH": 5},
+            "CONFIDENCE": {"UNDEFINED": 0, "LOW": 0, "MEDIUM": 6, "HIGH": 22},
         }
         self.check_example("huggingface_unsafe_download.py", expect)
