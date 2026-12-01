@@ -73,9 +73,12 @@ class RuntimeTests(testtools.TestCase):
                 "nonexistent.py",
             ],
         )
-        self.assertEqual(0, retcode)
+        # A target that could not be scanned makes the run incomplete, so the
+        # exit status is 2 even though no issues were found.
+        self.assertEqual(2, retcode)
         self.assertIn("Files skipped (1):", output)
         self.assertIn("nonexistent.py (No such file or directory", output)
+        self.assertIn("Scan incomplete", output)
 
     def test_example_okay(self):
         (retcode, output) = self._test_example(
@@ -100,9 +103,12 @@ class RuntimeTests(testtools.TestCase):
                 "nonsense.py",
             ],
         )
-        self.assertEqual(0, retcode)
+        # A file that could not be parsed was not scanned at all, so the run
+        # is incomplete rather than a clean pass.
+        self.assertEqual(2, retcode)
         self.assertIn("Files skipped (1):", output)
         self.assertIn("nonsense.py (syntax error while parsing AST", output)
+        self.assertIn("Scan incomplete", output)
 
     def test_example_nonsense2(self):
         (retcode, output) = self._test_example(
@@ -113,9 +119,10 @@ class RuntimeTests(testtools.TestCase):
                 "nonsense2.py",
             ],
         )
-        self.assertEqual(0, retcode)
+        self.assertEqual(2, retcode)
         self.assertIn("Files skipped (1):", output)
         self.assertIn("nonsense2.py (syntax error while parsing AST", output)
+        self.assertIn("Scan incomplete", output)
 
     def test_example_imports(self):
         (retcode, output) = self._test_example(

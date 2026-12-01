@@ -69,6 +69,7 @@ import sys
 import yaml
 
 from bandit.core import docs_utils
+from bandit.formatters import utils as formatter_utils
 
 LOG = logging.getLogger(__name__)
 
@@ -84,8 +85,8 @@ def report(manager, fileobj, sev_level, conf_level, lines=-1):
     """
 
     machine_output = {"results": [], "errors": []}
-    for fname, reason in manager.get_skipped():
-        machine_output["errors"].append({"filename": fname, "reason": reason})
+    for error in manager.get_errors():
+        machine_output["errors"].append(formatter_utils.describe_error(error))
 
     results = manager.get_issue_list(
         sev_level=sev_level, conf_level=conf_level

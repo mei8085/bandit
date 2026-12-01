@@ -75,7 +75,8 @@ OPTIONS
                         path of a baseline report to compare against (only
                         JSON-formatted files are accepted)
   --ini INI_PATH        path to a .bandit file that supplies command line arguments
-  --exit-zero           exit with 0, even with results found
+  --exit-zero           exit with 0, even with results found (does not mask an
+                        incomplete scan)
   --version             show program's version number and exit
 
 CUSTOM FORMATTING
@@ -110,6 +111,24 @@ FILES
 
 /etc/bandit/bandit.yaml
   legacy bandit configuration file
+
+EXIT STATUS
+===========
+
+``0``
+  The scan completed and no issues were found.
+
+``1``
+  The scan completed and at least one issue was found. Suppressed by
+  ``--exit-zero``.
+
+``2``
+  The scan did not complete, or another error prevented a result. A target
+  file that could not be read or parsed, or a check that raised an exception
+  while inspecting a file, leaves the scan incomplete even if the rest of it
+  found nothing. This is also reported in the ``errors`` list of the JSON and
+  YAML output formatters. ``--exit-zero`` does not apply here: an incomplete
+  scan is never reported as clean.
 
 EXAMPLES
 ========

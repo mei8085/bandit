@@ -101,6 +101,30 @@ def get_metrics(manager):
     return "\n".join([str(bit) for bit in bits])
 
 
+def get_errors(manager):
+    """Explain checks that started but did not complete.
+
+    Files that could not be scanned at all are reported separately as
+    "Files skipped". This section covers the other kind of gap: a plugin that
+    raised an exception while checking a file, so that check never finished.
+    """
+    test_errors = [
+        error for error in manager.get_errors() if error.get("kind") == "test"
+    ]
+    bits = [header("Checks not completed (%i):", len(test_errors))]
+    for error in test_errors:
+        bits.append(
+            "\t%s (%s) [%s:%s]"
+            % (
+                error.get("test_name") or "unknown test",
+                error.get("reason") or "",
+                error.get("filename") or "",
+                error.get("line") or "",
+            )
+        )
+    return "\n".join([str(bit) for bit in bits])
+
+
 def _output_issue_str(
     issue, indent, show_lineno=True, show_code=True, lines=-1
 ):
@@ -231,6 +255,7 @@ def report(manager, fileobj, sev_level, conf_level, lines=-1):
         skipped = manager.get_skipped()
         bits.append(header("Files skipped (%i):", len(skipped)))
         bits.extend(["\t%s (%s)" % skip for skip in skipped])
+        bits.append(get_errors(manager))
         do_print(bits)
 
     if fileobj.name != sys.stdout.name:

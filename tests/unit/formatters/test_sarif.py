@@ -137,3 +137,42 @@ class SarifFormatterTests(testtools.TestCase):
                 self.tmp_fname,
                 physicalLocation["artifactLocation"]["uri"],
             )
+
+    @mock.patch("bandit.core.manager.BanditManager.get_issue_list")
+    def test_report_incomplete_scan(self, get_issue_list):
+        # A run with scan gaps must not claim to have executed successfully,
+        # and each gap must be surfaced as a notification.
+        self.manager.files_list = ["binding.py"]
+        self.manager.scores = []
+        self.manager.skipped = [("bad.py", "syntax error while parsing AST")]
+        self.manager.errors = [
+            {
+                "kind": "test",
+                "filename": "ok.py",
+                "test_id": "B999",
+                "test_name": "broken_test",
+                "line": 3,
+                "reason": "kaboom",
+            }
+        ]
+        get_issue_list.return_value = []
+
+        with open(self.tmp_fname, "w") as tmp_file:
+            sarif.report(
+                self.manager,
+                tmp_file,
+                self.issue.severity,
+                self.issue.confidence,
+            )
+
+        with open(self.tmp_fname) as f:
+            data = json.loads(f.read())
+
+        invocation = data["runs"][0]["invocations"][0]
+        self.assertFalse(invocation["executionSuccessful"])
+        notifications = invocation["toolConfigurationNotifications"]
+        self.assertEqual(2, len(notifications))
+        messages = " ".join(n["message"]["text"] for n in notifications)
+        self.assertIn("syntax error while parsing AST", messages)
+        self.assertIn("broken_test", messages)
+        self.assertIn("kaboom", messages)

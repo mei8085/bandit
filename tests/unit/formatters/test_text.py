@@ -219,3 +219,38 @@ def _get_issue_instance(
     new_issue.test = "bandit_plugin"
     new_issue.lineno = 1
     return new_issue
+
+    @mock.patch("bandit.core.manager.BanditManager.get_issue_list")
+    def test_report_reports_incomplete_checks(self, get_issue_list):
+        # A plugin that raised is a scan gap, not a finding and not a skipped
+        # file. It must be visible in the text report.
+        conf = config.BanditConfig()
+        self.manager = manager.BanditManager(conf, "file")
+        (tmp_fd, self.tmp_fname) = tempfile.mkstemp()
+        self.manager.out_file = self.tmp_fname
+
+        self.manager.skipped = [("bad.py", "syntax error while parsing AST")]
+        self.manager.errors = [
+            {
+                "kind": "test",
+                "filename": "ok.py",
+                "test_id": "B999",
+                "test_name": "broken_test",
+                "line": 3,
+                "reason": "kaboom",
+            }
+        ]
+        get_issue_list.return_value = []
+
+        with open(self.tmp_fname, "w") as tmp_file:
+            b_text.report(
+                self.manager, tmp_file, bandit.LOW, bandit.LOW, lines=5
+            )
+
+        with open(self.tmp_fname) as f:
+            data = f.read()
+        self.assertIn("Files skipped (1):", data)
+        self.assertIn("bad.py (syntax error while parsing AST", data)
+        self.assertIn("Checks not completed (1):", data)
+        self.assertIn("broken_test", data)
+        self.assertIn("kaboom", data)

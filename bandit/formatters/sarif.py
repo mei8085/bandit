@@ -171,7 +171,10 @@ def report(manager, fileobj, sev_level, conf_level, lines=-1):
                         end_time_utc=datetime.datetime.now(
                             datetime.timezone.utc
                         ).strftime(TS_FORMAT),
-                        execution_successful=True,
+                        # A run with any scan gap did not execute successfully,
+                        # so consumers must not treat its result list as a
+                        # complete picture of the code base.
+                        execution_successful=not manager.has_errors(),
                     )
                 ],
                 properties={"metrics": manager.metrics.data},
@@ -184,6 +187,7 @@ def report(manager, fileobj, sev_level, conf_level, lines=-1):
 
     skips = manager.get_skipped()
     add_skipped_file_notifications(skips, invocation)
+    add_test_error_notifications(manager.get_errors(), invocation)
 
     issues = manager.get_issue_list(sev_level=sev_level, conf_level=conf_level)
 
@@ -222,6 +226,42 @@ def add_skipped_file_notifications(skips, invocation):
             ],
         )
 
+        invocation.tool_configuration_notifications.append(notification)
+
+
+def add_test_error_notifications(errors, invocation):
+    """Report checks that started but did not complete.
+
+    Skipped files are handled by add_skipped_file_notifications. A different
+    gap arises when a plugin raises while checking a file: the file was
+    readable, but that specific check never finished. These are emitted as
+    error notifications too so SARIF consumers see the scan is incomplete.
+    """
+    test_errors = [error for error in errors if error.get("kind") == "test"]
+    if not test_errors:
+        return
+
+    if invocation.tool_configuration_notifications is None:
+        invocation.tool_configuration_notifications = []
+
+    for error in test_errors:
+        message = "Check %s did not complete on this file: %s" % (
+            error.get("test_name") or "unknown test",
+            error.get("reason") or "",
+        )
+        notification = om.Notification(
+            level="error",
+            message=om.Message(text=message),
+            locations=[
+                om.Location(
+                    physical_location=om.PhysicalLocation(
+                        artifact_location=om.ArtifactLocation(
+                            uri=to_uri(error.get("filename") or "")
+                        )
+                    )
+                )
+            ],
+        )
         invocation.tool_configuration_notifications.append(notification)
 
 

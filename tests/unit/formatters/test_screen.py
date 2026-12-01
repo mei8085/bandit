@@ -242,3 +242,38 @@ def _get_issue_instance(
     new_issue.test = "bandit_plugin"
     new_issue.lineno = 1
     return new_issue
+
+    @mock.patch("bandit.core.manager.BanditManager.get_issue_list")
+    def test_report_reports_incomplete_checks(self, get_issue_list):
+        # Same completeness distinction as the text formatter: a check that
+        # raised is reported, not silently dropped.
+        conf = config.BanditConfig()
+        self.manager = manager.BanditManager(conf, "file")
+        (tmp_fd, self.tmp_fname) = tempfile.mkstemp()
+        self.manager.out_file = self.tmp_fname
+
+        self.manager.skipped = [("bad.py", "syntax error while parsing AST")]
+        self.manager.errors = [
+            {
+                "kind": "test",
+                "filename": "ok.py",
+                "test_id": "B999",
+                "test_name": "broken_test",
+                "line": 3,
+                "reason": "kaboom",
+            }
+        ]
+        get_issue_list.return_value = []
+
+        with mock.patch("bandit.formatters.screen.do_print") as m:
+            with open(self.tmp_fname, "w") as tmp_file:
+                screen.report(
+                    self.manager, tmp_file, bandit.LOW, bandit.LOW, lines=5
+                )
+            data = "\n".join([str(a) for a in m.call_args[0][0]])
+
+        self.assertIn("Files skipped (1):", data)
+        self.assertIn("bad.py (syntax error while parsing AST", data)
+        self.assertIn(screen.header("Checks not completed (1):"), data)
+        self.assertIn("broken_test", data)
+        self.assertIn("kaboom", data)

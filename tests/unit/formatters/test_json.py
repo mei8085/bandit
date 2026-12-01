@@ -113,3 +113,45 @@ class JsonFormatterTests(testtools.TestCase):
             self.assertIn("candidates", data["results"][0])
             self.assertIn("more_info", data["results"][0])
             self.assertIsNotNone(data["results"][0]["more_info"])
+
+    @mock.patch("bandit.core.manager.BanditManager.get_issue_list")
+    def test_report_distinguishes_scan_gaps(self, get_issue_list):
+        # The errors list must explain skipped files and incomplete checks
+        # separately, and must not be confused with a clean result set.
+        self.manager.files_list = ["binding.py"]
+        self.manager.scores = []
+        self.manager.skipped = [("bad.py", "syntax error while parsing AST")]
+        self.manager.errors = [
+            {
+                "kind": "test",
+                "filename": "ok.py",
+                "test_id": "B999",
+                "test_name": "broken_test",
+                "line": 3,
+                "reason": "kaboom",
+            }
+        ]
+        get_issue_list.return_value = []
+
+        with open(self.tmp_fname, "w") as tmp_file:
+            b_json.report(
+                self.manager,
+                tmp_file,
+                self.issue.severity,
+                self.issue.confidence,
+            )
+
+        with open(self.tmp_fname) as f:
+            data = json.loads(f.read())
+
+        self.assertEqual(2, len(data["errors"]))
+        file_error = next(e for e in data["errors"] if e["kind"] == "file")
+        test_error = next(e for e in data["errors"] if e["kind"] == "test")
+        self.assertEqual("bad.py", file_error["filename"])
+        self.assertEqual(
+            "syntax error while parsing AST", file_error["reason"]
+        )
+        self.assertEqual("ok.py", test_error["filename"])
+        self.assertEqual("B999", test_error["test_id"])
+        self.assertEqual("broken_test", test_error["test_name"])
+        self.assertEqual("kaboom", test_error["reason"])

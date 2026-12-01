@@ -393,3 +393,183 @@ class ManagerTests(testtools.TestCase):
                 [issue_a, issue_b], [issue_a, issue_b, issue_c]
             ),
         )
+
+
+class ManagerErrorReportingTests(testtools.TestCase):
+    """Tests for distinguishing findings from incomplete-check gaps."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = config.BanditConfig()
+        self.manager = manager.BanditManager(self.config, "file")
+
+    def _write(self, directory, name, content):
+        path = os.path.join(directory, name)
+        with open(path, "w") as fd:
+            fd.write(content)
+        return path
+
+    def test_clean_run_has_no_errors(self):
+        temp_directory = self.useFixture(fixtures.TempDir()).path
+        good_file = self._write(temp_directory, "good.py", "x = 1\n")
+        self.manager.files_list = [good_file]
+        self.manager.run_tests()
+        self.assertEqual([], self.manager.get_errors())
+        self.assertFalse(self.manager.has_errors())
+
+    def test_skipped_file_is_reported_as_file_error(self):
+        temp_directory = self.useFixture(fixtures.TempDir()).path
+        no_such_file = os.path.join(temp_directory, "no_such_file.py")
+        self.manager.files_list = [no_such_file]
+        self.manager.run_tests()
+
+        errors = self.manager.get_errors()
+        self.assertEqual(1, len(errors))
+        self.assertEqual("file", errors[0]["kind"])
+        self.assertEqual(no_such_file, errors[0]["filename"])
+        self.assertIn("No such file", errors[0]["reason"])
+        self.assertTrue(self.manager.has_errors())
+
+    def test_syntax_error_is_reported_as_file_error(self):
+        temp_directory = self.useFixture(fixtures.TempDir()).path
+        bad_file = self._write(temp_directory, "bad.py", "def broken(:\n")
+        self.manager.files_list = [bad_file]
+        self.manager.run_tests()
+
+        errors = self.manager.get_errors()
+        self.assertEqual(1, len(errors))
+        self.assertEqual("file", errors[0]["kind"])
+        self.assertIn("syntax error", errors[0]["reason"])
+
+    def test_plugin_exception_is_reported_as_test_error(self):
+        # A plugin that raises does not abort the file, but must be reported
+        # as a check that did not complete - distinct from a skipped file.
+        temp_directory = self.useFixture(fixtures.TempDir()).path
+        target = self._write(temp_directory, "target.py", "boom()\n")
+
+        def broken_test(context):
+            raise RuntimeError("kaboom")
+
+        broken_test.__name__ = "broken_test"
+        broken_test._test_id = "B999"
+
+        class _TestSet:
+            def get_tests(self, checktype):
+                return [broken_test] if checktype == "Call" else []
+
+        self.manager.b_ts = _TestSet()
+        self.manager.files_list = [target]
+        self.manager.run_tests()
+
+        # The file itself was scanned, so it is not a skipped file.
+        self.assertEqual([], self.manager.skipped)
+        # But the check that raised is recorded as not completed.
+        errors = self.manager.get_errors()
+        self.assertEqual(1, len(errors))
+        self.assertEqual("test", errors[0]["kind"])
+        self.assertEqual("B999", errors[0]["test_id"])
+        self.assertEqual("broken_test", errors[0]["test_name"])
+        self.assertEqual(target, errors[0]["filename"])
+        self.assertIn("kaboom", errors[0]["reason"])
+        self.assertTrue(self.manager.has_errors())
+
+    def test_plugin_exception_recorded_once_per_file(self):
+        # The same broken check can raise on every visited node; the report
+        # should name the affected check once per file, not once per node.
+        temp_directory = self.useFixture(fixtures.TempDir()).path
+        target = self._write(temp_directory, "target.py", "a()\nb()\nc()\n")
+
+        def broken_test(context):
+            raise RuntimeError("kaboom")
+
+        broken_test.__name__ = "broken_test"
+        broken_test._test_id = "B999"
+
+        class _TestSet:
+            def get_tests(self, checktype):
+                return [broken_test] if checktype == "Call" else []
+
+        self.manager.b_ts = _TestSet()
+        self.manager.files_list = [target]
+        self.manager.run_tests()
+
+        errors = self.manager.get_errors()
+        self.assertEqual(1, len(errors))
+
+    def test_plugin_error_cannot_be_erased_by_later_clean_file(self):
+        # A gap found while scanning one file must survive a later clean file,
+        # otherwise a partial scan would look like a complete, clean report.
+        temp_directory = self.useFixture(fixtures.TempDir()).path
+        bad_file = self._write(temp_directory, "bad.py", "boom()\n")
+        good_file = self._write(temp_directory, "good.py", "x = 1\n")
+
+        def broken_test(context):
+            if context.call_function_name == "boom":
+                raise RuntimeError("kaboom")
+
+        broken_test.__name__ = "broken_test"
+        broken_test._test_id = "B999"
+
+        class _TestSet:
+            def get_tests(self, checktype):
+                return [broken_test] if checktype == "Call" else []
+
+        self.manager.b_ts = _TestSet()
+        # Scan the problem file first, then a file that scans cleanly.
+        self.manager.files_list = [bad_file, good_file]
+        self.manager.run_tests()
+
+        errors = self.manager.get_errors()
+        self.assertEqual(1, len(errors))
+        self.assertEqual(bad_file, errors[0]["filename"])
+        self.assertTrue(self.manager.has_errors())
+
+    def test_debug_mode_still_raises_on_plugin_error(self):
+        # Debug mode keeps its existing behaviour of surfacing the exception
+        # from the tester directly instead of only recording it silently.
+        from bandit.core import tester as b_tester
+
+        def broken_test(context):
+            raise RuntimeError("kaboom")
+
+        broken_test.__name__ = "broken_test"
+        broken_test._test_id = "B999"
+
+        class _TestSet:
+            def get_tests(self, checktype):
+                return [broken_test] if checktype == "Call" else []
+
+        raw_context = {"filename": "target.py", "lineno": 1}
+        debug_tester = b_tester.BanditTester(
+            _TestSet(), True, {}, mock.MagicMock()
+        )
+        # In debug mode the error is raised, not swallowed into ``errors``.
+        with mock.patch.object(b_tester.LOG, "error"):
+            self.assertRaises(
+                RuntimeError, debug_tester.run_tests, raw_context, "Call"
+            )
+        self.assertEqual([], debug_tester.errors)
+
+    def test_non_debug_tester_records_error_without_raising(self):
+        # The same failure without debug mode is recorded, and scanning can
+        # continue (the tester returns a score instead of raising).
+        from bandit.core import tester as b_tester
+
+        def broken_test(context):
+            raise RuntimeError("kaboom")
+
+        broken_test.__name__ = "broken_test"
+        broken_test._test_id = "B999"
+
+        class _TestSet:
+            def get_tests(self, checktype):
+                return [broken_test] if checktype == "Call" else []
+
+        raw_context = {"filename": "target.py", "lineno": 1}
+        tester = b_tester.BanditTester(_TestSet(), False, {}, mock.MagicMock())
+        with mock.patch.object(b_tester.LOG, "error"):
+            score = tester.run_tests(raw_context, "Call")
+        self.assertIsNotNone(score)
+        self.assertEqual(1, len(tester.errors))
+        self.assertEqual("test", tester.errors[0]["kind"])
+        self.assertEqual("B999", tester.errors[0]["test_id"])

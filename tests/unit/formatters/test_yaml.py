@@ -15,6 +15,7 @@ from bandit.core import issue
 from bandit.core import manager
 from bandit.core import metrics
 from bandit.formatters import json as b_json
+from bandit.formatters import yaml as b_yaml
 
 
 class YamlFormatterTests(testtools.TestCase):
@@ -101,3 +102,36 @@ class YamlFormatterTests(testtools.TestCase):
             self.assertIn("candidates", data["results"][0])
             self.assertIn("more_info", data["results"][0])
             self.assertIsNotNone(data["results"][0]["more_info"])
+
+    @mock.patch("bandit.core.manager.BanditManager.get_issue_list")
+    def test_report_distinguishes_scan_gaps(self, get_issue_list):
+        # YAML output uses the same machine-readable error semantics as JSON.
+        self.manager.files_list = ["binding.py"]
+        self.manager.scores = []
+        self.manager.skipped = [("bad.py", "syntax error while parsing AST")]
+        self.manager.errors = [
+            {
+                "kind": "test",
+                "filename": "ok.py",
+                "test_id": "B999",
+                "test_name": "broken_test",
+                "line": 3,
+                "reason": "kaboom",
+            }
+        ]
+        get_issue_list.return_value = []
+
+        with open(self.tmp_fname, "w") as tmp_file:
+            b_yaml.report(
+                self.manager,
+                tmp_file,
+                self.issue.severity,
+                self.issue.confidence,
+            )
+
+        with open(self.tmp_fname) as f:
+            data = yaml.load(f.read(), Loader=yaml.SafeLoader)
+
+        self.assertEqual(2, len(data["errors"]))
+        kinds = sorted(e["kind"] for e in data["errors"])
+        self.assertEqual(["file", "test"], kinds)

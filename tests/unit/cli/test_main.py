@@ -279,7 +279,8 @@ class BanditCLIMainTests(testtools.TestCase):
         self.assertRaisesRegex(SystemExit, "2", bandit.main)
 
     @mock.patch(
-        "sys.argv", ["bandit", "-c", "bandit.yaml", "test", "-o", "output"]
+        "sys.argv",
+        ["bandit", "-c", "bandit.yaml", "target.py", "-o", "output"],
     )
     def test_main_exit_with_results(self):
         # Test that bandit exits when there are results
@@ -287,6 +288,8 @@ class BanditCLIMainTests(testtools.TestCase):
         os.chdir(temp_directory)
         with open("bandit.yaml", "w") as fd:
             fd.write(bandit_config_content)
+        with open("target.py", "w") as fd:
+            fd.write("assert True\n")
         with mock.patch(
             "bandit.core.manager.BanditManager.results_count"
         ) as mock_mgr_results_ct:
@@ -295,7 +298,8 @@ class BanditCLIMainTests(testtools.TestCase):
             self.assertRaisesRegex(SystemExit, "1", bandit.main)
 
     @mock.patch(
-        "sys.argv", ["bandit", "-c", "bandit.yaml", "test", "-o", "output"]
+        "sys.argv",
+        ["bandit", "-c", "bandit.yaml", "target.py", "-o", "output"],
     )
     def test_main_exit_with_no_results(self):
         # Test that bandit exits when there are no results
@@ -303,6 +307,8 @@ class BanditCLIMainTests(testtools.TestCase):
         os.chdir(temp_directory)
         with open("bandit.yaml", "w") as fd:
             fd.write(bandit_config_content)
+        with open("target.py", "w") as fd:
+            fd.write("assert True\n")
         with mock.patch(
             "bandit.core.manager.BanditManager.results_count"
         ) as mock_mgr_results_ct:
@@ -312,7 +318,15 @@ class BanditCLIMainTests(testtools.TestCase):
 
     @mock.patch(
         "sys.argv",
-        ["bandit", "-c", "bandit.yaml", "test", "-o", "output", "--exit-zero"],
+        [
+            "bandit",
+            "-c",
+            "bandit.yaml",
+            "target.py",
+            "-o",
+            "output",
+            "--exit-zero",
+        ],
     )
     def test_main_exit_with_results_and_with_exit_zero_flag(self):
         # Test that bandit exits with 0 on results and zero flag
@@ -320,9 +334,97 @@ class BanditCLIMainTests(testtools.TestCase):
         os.chdir(temp_directory)
         with open("bandit.yaml", "w") as fd:
             fd.write(bandit_config_content)
+        with open("target.py", "w") as fd:
+            fd.write("assert True\n")
         with mock.patch(
             "bandit.core.manager.BanditManager.results_count"
         ) as mock_mgr_results_ct:
             mock_mgr_results_ct.return_value = 1
 
             self.assertRaisesRegex(SystemExit, "0", bandit.main)
+
+    @mock.patch(
+        "sys.argv",
+        ["bandit", "-c", "bandit.yaml", "missing.py", "-o", "output"],
+    )
+    def test_main_exit_incomplete_when_file_skipped(self):
+        # A target that could not be scanned makes the run incomplete, so the
+        # exit status is non-zero even when no findings were reported.
+        temp_directory = self.useFixture(fixtures.TempDir()).path
+        os.chdir(temp_directory)
+        with open("bandit.yaml", "w") as fd:
+            fd.write(bandit_config_content)
+        with mock.patch(
+            "bandit.core.manager.BanditManager.results_count"
+        ) as mock_mgr_results_ct:
+            mock_mgr_results_ct.return_value = 0
+            # assert a SystemExit with code 2
+            self.assertRaisesRegex(SystemExit, "2", bandit.main)
+
+    @mock.patch(
+        "sys.argv",
+        [
+            "bandit",
+            "-c",
+            "bandit.yaml",
+            "missing.py",
+            "-o",
+            "output",
+            "--exit-zero",
+        ],
+    )
+    def test_main_exit_zero_does_not_mask_incomplete_scan(self):
+        # --exit-zero suppresses the findings exit status, but must not turn
+        # an incomplete scan into a clean one.
+        temp_directory = self.useFixture(fixtures.TempDir()).path
+        os.chdir(temp_directory)
+        with open("bandit.yaml", "w") as fd:
+            fd.write(bandit_config_content)
+        with mock.patch(
+            "bandit.core.manager.BanditManager.results_count"
+        ) as mock_mgr_results_ct:
+            mock_mgr_results_ct.return_value = 0
+            # assert a SystemExit with code 2
+            self.assertRaisesRegex(SystemExit, "2", bandit.main)
+
+    @mock.patch(
+        "sys.argv",
+        ["bandit", "-c", "bandit.yaml", "target.py", "-o", "output"],
+    )
+    def test_main_exit_incomplete_when_check_not_completed(self):
+        # A plugin that raised while checking a file leaves that check
+        # incomplete. Even though the file itself was scanned and no findings
+        # were reported, the run must not exit 0.
+        temp_directory = self.useFixture(fixtures.TempDir()).path
+        os.chdir(temp_directory)
+        with open("bandit.yaml", "w") as fd:
+            fd.write(bandit_config_content)
+        with open("target.py", "w") as fd:
+            fd.write("x = 1\n")
+
+        from bandit.core import manager as b_manager
+
+        original_run_tests = b_manager.BanditManager.run_tests
+
+        def run_tests_with_gap(manager_self):
+            original_run_tests(manager_self)
+            manager_self.errors.append(
+                {
+                    "kind": "test",
+                    "filename": "target.py",
+                    "test_id": "B999",
+                    "test_name": "broken_test",
+                    "line": 1,
+                    "reason": "kaboom",
+                }
+            )
+
+        with mock.patch.object(
+            b_manager.BanditManager, "run_tests", run_tests_with_gap
+        ):
+            with mock.patch(
+                "bandit.core.manager.BanditManager.results_count"
+            ) as mock_mgr_results_ct:
+                mock_mgr_results_ct.return_value = 0
+                # assert a SystemExit with code 2
+                self.assertRaisesRegex(SystemExit, "2", bandit.main)

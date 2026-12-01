@@ -15,8 +15,14 @@ LOG = logging.getLogger(__name__)
 
 
 class BanditTester:
-    def __init__(self, testset, debug, nosec_lines, metrics):
+    def __init__(self, testset, debug, nosec_lines, metrics, errors=None):
         self.results = []
+        # Tests which raised an exception and therefore did not complete.
+        # These are kept separately from results (successful checks) so that
+        # a later successful run can never hide an earlier scan gap.  When
+        # the owning manager supplies a shared list, failures accumulate
+        # there across files instead of being lost with this visitor.
+        self.errors = errors if errors is not None else []
         self.testset = testset
         self.last_result = None
         self.debug = debug
@@ -118,11 +124,60 @@ class BanditTester:
                         )
 
             except Exception as e:
+                # Keep the existing debug behaviour: the exception is logged
+                # and then re-raised so a developer sees it directly instead
+                # of a silently incomplete scan.
                 self.report_error(name, context, e)
                 if self.debug:
                     raise
+                # A test that raised did not finish inspecting this node.
+                # Record that gap so it can be reported and so the run is
+                # never mistaken for a complete, clean scan. Recording it
+                # here does not stop the rest of the file from being scanned.
+                self._note_test_error(test, name, temp_context, e)
         LOG.debug("Returning scores: %s", scores)
         return scores
+
+    def _note_test_error(self, test, name, raw_context, error):
+        """Record that a test could not complete on the current file.
+
+        The same broken test may raise once per visited node. Only the first
+        failure for a given file/test is kept so the report describes the
+        affected check rather than repeating an identical error for every
+        node in the file.
+
+        :param test: The test plugin that failed
+        :param name: The name of the failed test
+        :param raw_context: The raw context dictionary for this check
+        :param error: The exception raised by the test
+        :return: The error record that describes this failure
+        """
+        filename = raw_context.get("filename", "")
+        if isinstance(filename, bytes):
+            filename = filename.decode("utf-8", "replace")
+        test_id = getattr(test, "_test_id", "")
+        lineno = raw_context.get("lineno")
+
+        # One entry per (file, test) is enough: the check is incomplete for
+        # that file no matter how many nodes happened to trigger the error.
+        for existing in self.errors:
+            if (
+                existing["filename"] == filename
+                and existing["test_id"] == test_id
+                and existing["test_name"] == name
+            ):
+                return existing
+
+        record = {
+            "kind": "test",
+            "filename": filename,
+            "test_id": test_id,
+            "test_name": name,
+            "line": lineno,
+            "reason": str(error),
+        }
+        self.errors.append(record)
+        return record
 
     def _get_nosecs_from_contexts(self, context, test_result=None):
         """Use context and optional test result to get set of tests to skip.

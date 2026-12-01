@@ -72,6 +72,13 @@ This formatter outputs the issues in JSON.
 .. versionchanged:: 1.7.3
     New field `CWE` added to output
 
+The ``errors`` list explains why a scan is not a complete result. Each entry
+has a ``kind``: ``"file"`` for a target that could not be read or parsed
+(nothing in it was scanned) and ``"test"`` for a check that raised while
+inspecting a file (that check did not complete). The exit status follows the
+same semantics: a non-empty ``errors`` list is reported as an incomplete scan
+rather than a clean one.
+
 """
 # Necessary so we can import the standard library json module while continuing
 # to name this file json.py. (Python 2 only)
@@ -83,6 +90,7 @@ import sys
 
 from bandit.core import docs_utils
 from bandit.core import test_properties
+from bandit.formatters import utils as formatter_utils
 
 LOG = logging.getLogger(__name__)
 
@@ -99,8 +107,8 @@ def report(manager, fileobj, sev_level, conf_level, lines=-1):
     """
 
     machine_output = {"results": [], "errors": []}
-    for fname, reason in manager.get_skipped():
-        machine_output["errors"].append({"filename": fname, "reason": reason})
+    for error in manager.get_errors():
+        machine_output["errors"].append(formatter_utils.describe_error(error))
 
     results = manager.get_issue_list(
         sev_level=sev_level, conf_level=conf_level

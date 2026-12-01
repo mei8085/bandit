@@ -248,6 +248,7 @@ pre {
 <body>
 {metrics}
 {skipped}
+{errors}
 
 <br>
 <div id="results">
@@ -309,6 +310,16 @@ pre {
 </div>
 """
 
+    errors_block = """
+<br>
+<div id="errors">
+<div class="bordered-box">
+<b>Checks not completed:</b><br><br>
+{files_list}
+</div>
+</div>
+"""
+
     metrics_block = """
 <div id="metrics">
     <div class="metrics-box bordered-box">
@@ -335,6 +346,19 @@ pre {
         skipped_text = skipped_block.format(files_list=skipped_str)
     else:
         skipped_text = ""
+
+    # build the errors string for checks that started but did not complete
+    errors_str = "".join(
+        f"{error.get('filename') or ''} <b>check:</b> "
+        f"{error.get('test_name') or 'unknown test'} <b>reason:</b> "
+        f"{html_escape(error.get('reason') or '')}<br>"
+        for error in manager.get_errors()
+        if error.get("kind") == "test"
+    )
+    if errors_str:
+        errors_text = errors_block.format(files_list=errors_str)
+    else:
+        errors_text = ""
 
     # build the results string to insert in the report
     results_str = ""
@@ -382,7 +406,10 @@ pre {
 
     # build the report and output it
     report_contents = report_block.format(
-        metrics=metrics_summary, skipped=skipped_text, results=results_str
+        metrics=metrics_summary,
+        skipped=skipped_text,
+        errors=errors_text,
+        results=results_str,
     )
 
     with fileobj:

@@ -65,6 +65,11 @@ class BanditManager:
         self.excluded_files = []
         self.b_ma = b_meta_ast.BanditMetaAst()
         self.skipped = []
+        # Plugins which raised while inspecting a file. Unlike "skipped"
+        # (files that could not be read or parsed at all), these describe
+        # checks that started but did not complete on otherwise scan-able
+        # files.
+        self.errors = []
         self.results = []
         self.baseline = []
         self.agg_type = agg_type
@@ -81,6 +86,41 @@ class BanditManager:
             else:
                 ret.append(skip)
         return ret
+
+    def get_errors(self):
+        """Return every scan gap known to this run.
+
+        The result is a list of dicts, each describing one reason the scan
+        did not cover everything it was asked to. Two distinct categories are
+        reported so callers can explain them separately:
+
+        * ``kind == "file"`` - a target file could not be read or parsed, so
+          none of it was scanned (the classic "Files skipped" list);
+        * ``kind == "test"`` - a plugin raised while checking a file, so that
+          particular check did not complete for that file.
+
+        Findings that were successfully identified are reported separately as
+        results; they are not errors. A clean, fully executed run returns an
+        empty list here.
+        """
+        errors = []
+        for fname, reason in self.get_skipped():
+            errors.append(
+                {
+                    "kind": "file",
+                    "filename": fname,
+                    "reason": reason,
+                }
+            )
+        for error in self.errors:
+            record = dict(error)
+            record.setdefault("kind", "test")
+            errors.append(record)
+        return errors
+
+    def has_errors(self):
+        """Whether any part of the requested scan did not complete."""
+        return bool(self.skipped or self.errors)
 
     def get_issue_list(
         self, sev_level=b_constants.LOW, conf_level=b_constants.LOW
@@ -261,6 +301,12 @@ class BanditManager:
     def run_tests(self):
         """Runs through all files in the scope
 
+        Scan gaps (skipped files and failed checks) are only ever added to,
+        never cleared by a later successful file or check: a gap found early
+        stays in the report even if everything else scans cleanly. This is
+        what keeps the report from being mistaken for a complete, clean
+        result.
+
         :return: -
         """
         # if we have problems with a file, we'll remove it from the files_list
@@ -360,6 +406,7 @@ class BanditManager:
             self.debug,
             nosec_lines,
             self.metrics,
+            errors=self.errors,
         )
 
         score = res.process(data)

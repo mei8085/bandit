@@ -157,3 +157,31 @@ def _get_issue_instance(
     new_issue.test = "bandit_plugin"
     new_issue.lineno = 1
     return new_issue
+
+    def test_report_with_incomplete_checks(self):
+        # A check that raised while scanning must be visible in the HTML
+        # report, distinct from the skipped-files section.
+        self.manager.errors = [
+            {
+                "kind": "test",
+                "filename": "ok.py",
+                "test_id": "B999",
+                "test_name": "broken_test",
+                "line": 3,
+                "reason": "kaboom <script>",
+            }
+        ]
+
+        with open(self.tmp_fname, "w") as tmp_file:
+            b_html.report(self.manager, tmp_file, bandit.LOW, bandit.LOW)
+
+        with open(self.tmp_fname) as f:
+            contents = f.read()
+            soup = bs4.BeautifulSoup(contents, "html.parser")
+
+        errors = soup.find_all("div", id="errors")
+        self.assertEqual(1, len(errors))
+        self.assertIn("ok.py", errors[0].text)
+        self.assertIn("broken_test", errors[0].text)
+        # The reason is HTML-escaped, so the raw tag must not appear.
+        self.assertNotIn("<script>", contents)

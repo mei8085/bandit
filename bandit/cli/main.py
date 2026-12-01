@@ -369,7 +369,8 @@ def main():
         action="store_true",
         dest="exit_zero",
         default=False,
-        help="exit with 0, " "even with results found",
+        help="exit with 0, even with results found (does not mask an "
+        "incomplete scan)",
     )
     python_ver = sys.version.replace("\n", "")
     parser.add_argument(
@@ -688,7 +689,25 @@ def main():
         args.msg_template,
     )
 
-    if (
+    # Exit status follows the same completeness semantics as the report.
+    # A scan that could not cover everything it was asked to is reported as
+    # incomplete (exit 2) even when the parts that did run found nothing,
+    # so CI can tell "clean" apart from "clean so far". Findings only map to
+    # exit 1 for a scan that actually completed, and --exit-zero keeps its
+    # documented meaning of ignoring findings - it does not mask a gap.
+    if b_mgr.has_errors():
+        LOG.error(
+            "Scan incomplete: %d file(s) skipped and %d check(s) not "
+            "completed. The report is not a complete result.",
+            len(b_mgr.get_skipped()),
+            sum(
+                1
+                for error in b_mgr.get_errors()
+                if error.get("kind") == "test"
+            ),
+        )
+        sys.exit(2)
+    elif (
         b_mgr.results_count(sev_filter=sev_level, conf_filter=conf_level) > 0
         and not args.exit_zero
     ):
