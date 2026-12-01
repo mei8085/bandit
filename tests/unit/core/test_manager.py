@@ -393,3 +393,111 @@ class ManagerTests(testtools.TestCase):
                 [issue_a, issue_b], [issue_a, issue_b, issue_c]
             ),
         )
+
+    def test_compare_baseline_respects_occurrence_count(self):
+        # A single baseline entry must not suppress an unlimited number of
+        # identical findings: each baseline finding cancels at most one.
+        baseline_issue = self._get_issue_instance()
+        baseline_issue.fname = "file1.py"
+
+        first = self._get_issue_instance()
+        first.fname = "file1.py"
+        first.lineno = 1
+
+        second = self._get_issue_instance()
+        second.fname = "file1.py"
+        second.lineno = 10
+
+        third = self._get_issue_instance()
+        third.fname = "file1.py"
+        third.lineno = 20
+
+        results = [first, second, third]
+
+        # one reviewed finding vs. three current ones -> two are new
+        unmatched = manager._compare_baseline_results(
+            [baseline_issue], results
+        )
+        self.assertEqual([second, third], unmatched)
+
+        # once the baseline accounts for all three, nothing is new
+        self.assertEqual(
+            [],
+            manager._compare_baseline_results(
+                [baseline_issue, baseline_issue, baseline_issue], results
+            ),
+        )
+
+    def test_compare_baseline_normalizes_file_path(self):
+        # "./file1.py" and "file1.py" describe the same location and must not
+        # be treated as different findings.
+        baseline_issue = self._get_issue_instance()
+        baseline_issue.fname = "file1.py"
+
+        current_issue = self._get_issue_instance()
+        current_issue.fname = "./file1.py"
+
+        self.assertEqual(
+            [],
+            manager._compare_baseline_results(
+                [baseline_issue], [current_issue]
+            ),
+        )
+        self.assertEqual(
+            manager._issue_identity(baseline_issue),
+            manager._issue_identity(current_issue),
+        )
+
+    def test_compare_baseline_ignores_line_movement(self):
+        # Moving the same code to a different line is not a new finding.
+        baseline_issue = self._get_issue_instance()
+        baseline_issue.fname = "file1.py"
+        baseline_issue.lineno = 3
+
+        current_issue = self._get_issue_instance()
+        current_issue.fname = "file1.py"
+        current_issue.lineno = 42
+
+        self.assertEqual(
+            [],
+            manager._compare_baseline_results(
+                [baseline_issue], [current_issue]
+            ),
+        )
+
+    def test_issue_identity_distinguishes_real_differences(self):
+        base = self._get_issue_instance()
+        base.fname = "file1.py"
+
+        different_file = self._get_issue_instance()
+        different_file.fname = "file2.py"
+
+        different_severity = self._get_issue_instance(sev=constants.HIGH)
+        different_severity.fname = "file1.py"
+
+        self.assertNotEqual(
+            manager._issue_identity(base),
+            manager._issue_identity(different_file),
+        )
+        self.assertNotEqual(
+            manager._issue_identity(base),
+            manager._issue_identity(different_severity),
+        )
+
+    def test_find_candidate_matches_ignores_line_numbers(self):
+        # Candidates are located using the same line-insensitive identity.
+        moved_issue = self._get_issue_instance()
+        moved_issue.fname = "file1.py"
+        moved_issue.lineno = 99
+
+        same_issue_here = self._get_issue_instance()
+        same_issue_here.fname = "file1.py"
+        same_issue_here.lineno = 1
+
+        other_file = self._get_issue_instance()
+        other_file.fname = "file2.py"
+
+        candidates = manager._find_candidate_matches(
+            [moved_issue], [same_issue_here, other_file]
+        )
+        self.assertEqual([same_issue_here], candidates[moved_issue])

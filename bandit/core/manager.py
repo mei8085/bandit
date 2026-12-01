@@ -12,6 +12,7 @@ import re
 import sys
 import tokenize
 import traceback
+from collections import Counter
 
 from rich import progress
 
@@ -103,13 +104,20 @@ class BanditManager:
         self.baseline = items
 
     def filter_results(self, sev_filter, conf_filter):
-        """Returns a list of results filtered by the baseline
+        """Returns the new results, filtered by the baseline
 
-        This works by checking the number of results returned from each file we
-        process. If the number of results is different to the number reported
-        for the same file in the baseline, then we return all results for the
-        file. We can't reliably return just the new results, as line numbers
-        will likely have changed.
+        Findings are matched against the baseline by a stable identity (see
+        :func:`_issue_identity`): the file, test, CWE, severity, confidence
+        and issue text, but never the line number, column or code snippet, so
+        moving code around does not generate spurious findings. The comparison
+        is a multiset (count-based) diff, so a single baseline finding can only
+        suppress a single matching current finding - any additional, genuinely
+        new occurrences are still reported.
+
+        When a baseline is in use this returns an OrderedDict mapping every new
+        finding to the list of current findings sharing its identity (the
+        "candidates"), which lets formatters show where the new risk lives even
+        when the exact line cannot be determined.
 
         :param sev_filter: severity level filter to apply
         :param conf_filter: confidence level filter to apply
@@ -425,17 +433,78 @@ def _matches_glob_list(filename, glob_list):
     return False
 
 
-def _compare_baseline_results(baseline, results):
-    """Compare a baseline list of issues to list of results
+def _normalize_path(path):
+    """Normalize a file path so location matching is spelling-independent
 
-    This function compares a baseline set of issues to a current set of issues
-    to find results that weren't present in the baseline.
+    Baseline reports and current scans may describe the same file differently
+    (e.g. ``./a.py`` versus ``a.py``, or ``dir//b.py`` versus ``dir/b.py``).
+    Collapsing those spelling differences means merely changing how a path is
+    written does not turn an already reviewed finding into a "new" one.
+
+    :param path: File path as stored on an issue
+    :return: A normalized, comparable representation of the path
+    """
+    if not path:
+        return path
+    return os.path.normpath(path)
+
+
+def _issue_identity(an_issue):
+    """Build the stable identity used to match findings across runs
+
+    The identity captures *what* and *where* a finding is, while deliberately
+    excluding anything that changes when code is merely moved or reformatted:
+
+    * the normalized file name locates the finding, without being sensitive to
+      path spelling (``./a.py`` and ``a.py`` are the same location);
+    * the test id/name, CWE, severity, confidence and issue text describe the
+      finding itself;
+    * line number, column offset and code snippet are excluded, so shifting a
+      line up or down does not create a meaningless new alert.
+
+    Both baseline loading and candidate reporting use this same key, so the
+    matching rules stay consistent.
+
+    :param an_issue: An :class:`bandit.core.issue.Issue` instance
+    :return: A hashable tuple uniquely identifying the finding
+    """
+    return (
+        _normalize_path(an_issue.fname),
+        an_issue.test_id,
+        an_issue.test,
+        an_issue.cwe.id,
+        an_issue.severity,
+        an_issue.confidence,
+        an_issue.text,
+    )
+
+
+def _compare_baseline_results(baseline, results):
+    """Compare a baseline list of issues to a list of current results
+
+    This performs a multiset (count-based) difference using the stable issue
+    identity from :func:`_issue_identity`. Each baseline finding can cancel at
+    most one matching current finding: if the code now contains more instances
+    of an already known issue, the extra occurrences are returned as genuinely
+    new findings rather than being hidden indefinitely by a single old entry.
+
+    Findings whose identity never appears in the baseline are returned in full
+    as well.
 
     :param baseline: Baseline list of issues
     :param results: Current list of issues
-    :return: List of unmatched issues
+    :return: List of unmatched (new) issues, in current-result order
     """
-    return [a for a in results if a not in baseline]
+    baseline_counts = Counter(_issue_identity(i) for i in baseline)
+    unmatched = []
+    for current in results:
+        identity = _issue_identity(current)
+        if baseline_counts[identity] > 0:
+            # consume one baseline slot; it cannot suppress another finding
+            baseline_counts[identity] -= 1
+        else:
+            unmatched.append(current)
+    return unmatched
 
 
 def _find_candidate_matches(unmatched_issues, results_list):
@@ -443,19 +512,24 @@ def _find_candidate_matches(unmatched_issues, results_list):
 
     For example, let's say we find a new command injection issue in a file
     which used to have two.  Bandit can't tell which of the command injection
-    issues in the file are new, so it will show all three.  The user should
-    be able to pick out the new one.
+    issues in the file are new, so it will show all of them as candidates.
+    The user should be able to pick out the new one.
+
+    Matching uses the same stable identity (see :func:`_issue_identity`) as
+    the baseline comparison, keeping the rules consistent and tolerant of line
+    number changes.
 
     :param unmatched_issues: List of issues that weren't present before
     :param results_list: main list of current Bandit findings
-    :return: A dictionary with a list of candidates for each issue
+    :return: An OrderedDict of each new issue and its candidate current issues
     """
 
     issue_candidates = collections.OrderedDict()
 
     for unmatched in unmatched_issues:
+        identity = _issue_identity(unmatched)
         issue_candidates[unmatched] = [
-            i for i in results_list if unmatched == i
+            i for i in results_list if _issue_identity(i) == identity
         ]
 
     return issue_candidates

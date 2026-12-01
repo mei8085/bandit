@@ -219,16 +219,21 @@ class Issue:
         return out
 
     def from_dict(self, data, with_code=True):
-        self.code = data["code"]
+        # Baseline reports may have been produced by older Bandit releases that
+        # predate some fields. The fields used to establish an issue's identity
+        # (file, test, severity, confidence, CWE and text) are required, while
+        # everything that only affects display is optional and defaults
+        # gracefully so older baseline JSON remains readable.
+        self.code = data.get("code", "")
         self.fname = data["filename"]
         self.severity = data["issue_severity"]
-        self.cwe = cwe_from_dict(data["issue_cwe"])
+        self.cwe = cwe_from_dict(data.get("issue_cwe", {}))
         self.confidence = data["issue_confidence"]
         self.text = data["issue_text"]
         self.test = data["test_name"]
         self.test_id = data["test_id"]
-        self.lineno = data["line_number"]
-        self.linerange = data["line_range"]
+        self.lineno = data.get("line_number")
+        self.linerange = data.get("line_range", [])
         self.col_offset = data.get("col_offset", 0)
         self.end_col_offset = data.get("end_col_offset", 0)
 

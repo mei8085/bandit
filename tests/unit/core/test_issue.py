@@ -129,6 +129,57 @@ class IssueTests(testtools.TestCase):
         except UnicodeDecodeError:
             self.fail("Bytes not properly decoded in issue.get_code()")
 
+    def test_issue_from_dict_legacy_baseline(self):
+        # Baseline JSON written by older Bandit releases may omit fields that
+        # were introduced later (code, CWE, column offsets). It must still load
+        # rather than failing the whole baseline comparison.
+        legacy_data = {
+            "filename": "code.py",
+            "test_name": "bandit_plugin",
+            "test_id": "B999",
+            "issue_severity": "MEDIUM",
+            "issue_confidence": "MEDIUM",
+            "issue_text": "Test issue",
+            "line_number": "4",
+            "line_range": [4],
+        }
+
+        legacy_issue = issue.issue_from_dict(legacy_data)
+
+        self.assertEqual("code.py", legacy_issue.fname)
+        self.assertEqual("B999", legacy_issue.test_id)
+        self.assertEqual("4", legacy_issue.lineno)
+        self.assertEqual("", legacy_issue.code)
+        self.assertEqual(issue.Cwe.NOTSET, legacy_issue.cwe.id)
+        self.assertEqual(0, legacy_issue.col_offset)
+        self.assertEqual(0, legacy_issue.end_col_offset)
+
+    def test_issue_from_dict_current_baseline(self):
+        current_data = {
+            "code": "some code",
+            "filename": "code.py",
+            "test_name": "bandit_plugin",
+            "test_id": "B999",
+            "issue_severity": "MEDIUM",
+            "issue_cwe": {
+                "id": 605,
+                "link": "https://cwe.mitre.org/data/definitions/605.html",
+            },
+            "issue_confidence": "MEDIUM",
+            "issue_text": "Test issue",
+            "line_number": 4,
+            "line_range": [4],
+            "col_offset": 8,
+            "end_col_offset": 16,
+        }
+
+        current_issue = issue.issue_from_dict(current_data)
+
+        self.assertEqual("some code", current_issue.code)
+        self.assertEqual(605, current_issue.cwe.id)
+        self.assertEqual(8, current_issue.col_offset)
+        self.assertEqual(16, current_issue.end_col_offset)
+
 
 def _get_issue_instance(
     severity=bandit.MEDIUM,
