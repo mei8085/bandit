@@ -173,6 +173,63 @@ class FunctionalTests(testtools.TestCase):
         }
         self.check_example("hardcoded-passwords.py", expect)
 
+    def test_hardcoded_passwords_modern_syntax(self):
+        """Test hard-coded passwords in modern function signatures."""
+        expect = {
+            "SEVERITY": {"UNDEFINED": 0, "LOW": 11, "MEDIUM": 0, "HIGH": 0},
+            "CONFIDENCE": {"UNDEFINED": 0, "LOW": 0, "MEDIUM": 11, "HIGH": 0},
+        }
+        self.check_example("hardcoded-passwords-modern.py", expect)
+
+    def test_hardcoded_password_modern_syntax_findings(self):
+        """Test findings from modern syntax point at the literal value."""
+        self.run_example("hardcoded-passwords-modern.py")
+        issues = self.b_mgr.get_issue_list()
+        findings = {
+            (issue.test_id, issue.lineno): issue.text for issue in issues
+        }
+        with open(
+            os.path.join(
+                os.getcwd(), "examples", "hardcoded-passwords-modern.py"
+            )
+        ) as example:
+            source = example.readlines()
+
+        def line_of(value):
+            """Return the 1-based line holding the given literal value."""
+            return next(
+                idx
+                for idx, text in enumerate(source, start=1)
+                if value in text
+            )
+
+        # annotated, positional-only, keyword-only, and async definitions are
+        # judged the same way as plain definitions
+        expected = (
+            ("B105", "ann_assignment"),
+            ("B105", "ann_class_attr"),
+            ("B107", "plain_default"),
+            ("B107", "annotated_default"),
+            ("B107", "pos_only_default"),
+            ("B107", "kw_only_default"),
+            ("B107", "async_default"),
+        )
+        for test_id, literal in expected:
+            # the reported line is the line the literal value appears on
+            lineno = line_of(f'"{literal}"')
+            self.assertIn(literal, findings[(test_id, lineno)])
+
+        # multi-line constructs report the line of the literal, not the key
+        # or the enclosing statement
+        for test_id, value in (
+            ("B105", "dict_value_line"),
+            ("B105", "assign_value_line"),
+            ("B105", "subscript_value_line"),
+            ("B107", "default_value_line"),
+        ):
+            lineno = line_of(f'"{value}"')
+            self.assertIn(value, findings[(test_id, lineno)])
+
     def test_hardcoded_tmp(self):
         """Test for hard-coded /tmp, /var/tmp, /dev/shm."""
         expect = {

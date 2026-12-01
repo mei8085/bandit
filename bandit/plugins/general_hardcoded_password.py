@@ -25,6 +25,24 @@ def _report(value, lineno=None):
     )
 
 
+def _candidate_name(node):
+    """Return the name used by an assignment target, if it has one."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _has_candidate_target(targets):
+    """Return True if any assignment target looks like a password."""
+    for target in targets:
+        name = _candidate_name(target)
+        if name is not None and RE_CANDIDATES.search(name):
+            return True
+    return False
+
+
 @test.checks("Str")
 @test.test_id("B105")
 def hardcoded_password_string(context):
@@ -35,6 +53,7 @@ def hardcoded_password_string(context):
     checks the following conditions:
 
     - assigned to a variable that looks like a password
+    - assigned to an annotated variable that looks like a password
     - assigned to a dict key that looks like a password
     - assigned to a class attribute that looks like a password
     - used in a comparison with a variable that looks like a password
@@ -78,71 +97,77 @@ def hardcoded_password_string(context):
     .. versionchanged:: 1.7.3
         CWE information added
 
+    .. versionchanged:: 1.9.5
+        Annotated assignments and named expressions are reported the same way
+        as plain assignments, and findings point at the literal value.
+
     """
     node = context.node
-    if isinstance(node._bandit_parent, ast.Assign):
+    parent = node._bandit_parent
+
+    if isinstance(parent, ast.Assign):
         # looks for "candidate='some_string'"
-        for targ in node._bandit_parent.targets:
-            if isinstance(targ, ast.Name) and RE_CANDIDATES.search(targ.id):
-                return _report(node.value)
-            elif isinstance(targ, ast.Attribute) and RE_CANDIDATES.search(
-                targ.attr
-            ):
-                return _report(node.value)
+        if _has_candidate_target(parent.targets):
+            return _report(node.value, lineno=node.lineno)
+
+    elif isinstance(parent, ast.AnnAssign):
+        # looks for "candidate: annotation = 'some_string'"; the annotation
+        # itself is not a credential, so only the assigned value counts
+        if node is parent.value and _has_candidate_target([parent.target]):
+            return _report(node.value, lineno=node.lineno)
+
+    elif isinstance(parent, ast.NamedExpr):
+        # looks for "(candidate := 'some_string')"
+        if node is parent.value and _has_candidate_target([parent.target]):
+            return _report(node.value, lineno=node.lineno)
 
     elif (
-        isinstance(node._bandit_parent, ast.Dict)
-        and node in node._bandit_parent.keys
+        isinstance(parent, ast.Dict)
+        and node in parent.keys
         and RE_CANDIDATES.search(node.value)
     ):
         # looks for "{'candidate': 'some_string'}"
-        dict_node = node._bandit_parent
-        pos = dict_node.keys.index(node)
-        value_node = dict_node.values[pos]
+        pos = parent.keys.index(node)
+        value_node = parent.values[pos]
         if isinstance(value_node, ast.Constant):
-            return _report(value_node.value)
+            return _report(value_node.value, lineno=value_node.lineno)
 
-    elif isinstance(
-        node._bandit_parent, ast.Subscript
-    ) and RE_CANDIDATES.search(node.value):
-        # Py39+: looks for "dict[candidate]='some_string'"
-        # subscript -> index -> string
-        assign = node._bandit_parent._bandit_parent
-        if (
-            isinstance(assign, ast.Assign)
-            and isinstance(assign.value, ast.Constant)
-            and isinstance(assign.value.value, str)
-        ):
-            return _report(assign.value.value)
-
-    elif isinstance(node._bandit_parent, ast.Index) and RE_CANDIDATES.search(
-        node.value
+    elif (
+        isinstance(parent, ast.Subscript)
+        and isinstance(node.value, str)
+        and RE_CANDIDATES.search(node.value)
     ):
         # looks for "dict[candidate]='some_string'"
-        # assign -> subscript -> index -> string
-        assign = node._bandit_parent._bandit_parent._bandit_parent
+        # subscript -> index -> string
+        assign = parent._bandit_parent
         if (
-            isinstance(assign, ast.Assign)
+            isinstance(assign, (ast.Assign, ast.AnnAssign))
             and isinstance(assign.value, ast.Constant)
             and isinstance(assign.value.value, str)
         ):
-            return _report(assign.value.value)
+            return _report(assign.value.value, lineno=assign.value.lineno)
 
-    elif isinstance(node._bandit_parent, ast.Compare):
+    elif isinstance(parent, ast.Index) and RE_CANDIDATES.search(node.value):
+        # looks for "dict[candidate]='some_string'"
+        # assign -> subscript -> index -> string
+        assign = parent._bandit_parent._bandit_parent
+        if (
+            isinstance(assign, (ast.Assign, ast.AnnAssign))
+            and isinstance(assign.value, ast.Constant)
+            and isinstance(assign.value.value, str)
+        ):
+            return _report(assign.value.value, lineno=assign.value.lineno)
+
+    elif isinstance(parent, ast.Compare):
         # looks for "candidate == 'some_string'"
-        comp = node._bandit_parent
-        if isinstance(comp.left, ast.Name):
-            if RE_CANDIDATES.search(comp.left.id):
-                if isinstance(
-                    comp.comparators[0], ast.Constant
-                ) and isinstance(comp.comparators[0].value, str):
-                    return _report(comp.comparators[0].value)
-        elif isinstance(comp.left, ast.Attribute):
-            if RE_CANDIDATES.search(comp.left.attr):
-                if isinstance(
-                    comp.comparators[0], ast.Constant
-                ) and isinstance(comp.comparators[0].value, str):
-                    return _report(comp.comparators[0].value)
+        comp = parent
+        left = _candidate_name(comp.left)
+        if left is not None and RE_CANDIDATES.search(left):
+            comparator = comp.comparators[0]
+            if isinstance(comparator, ast.Constant) and isinstance(
+                comparator.value, str
+            ):
+                return _report(comparator.value, lineno=comparator.lineno)
 
 
 @test.checks("Call")
@@ -198,14 +223,15 @@ def hardcoded_password_funcarg(context):
     # looks for "function(candidate='some_string')"
     for kw in context.node.keywords:
         if (
-            isinstance(kw.value, ast.Constant)
+            kw.arg is not None
+            and isinstance(kw.value, ast.Constant)
             and isinstance(kw.value.value, str)
             and RE_CANDIDATES.search(kw.arg)
         ):
             return _report(kw.value.value, lineno=kw.value.lineno)
 
 
-@test.checks("FunctionDef")
+@test.checks("FunctionDef", "AsyncFunctionDef")
 @test.test_id("B107")
 def hardcoded_password_default(context):
     """**B107: Test for use of hard-coded password argument defaults**
@@ -214,6 +240,10 @@ def hardcoded_password_default(context):
     guessing tremendously. This plugin test looks for all function definitions
     that specify a default string literal for some argument. It checks that
     the argument does not look like a password.
+
+    Both regular and asynchronous function definitions are inspected, and all
+    kinds of parameters are covered: positional-only, regular, and
+    keyword-only parameters.
 
     Variables are considered to look like a password if they have match any one
     of:
@@ -228,7 +258,8 @@ def hardcoded_password_default(context):
 
     Note: this can be noisy and may generate false positives.  We do not
     report on None values which can be legitimately used as a default value,
-    when initializing a function or class.
+    when initializing a function or class. Defaults that are not string
+    literals are ignored as well.
 
     **Config Options:**
 
@@ -257,26 +288,29 @@ def hardcoded_password_default(context):
     .. versionchanged:: 1.7.3
         CWE information added
 
+    .. versionchanged:: 1.9.5
+        Positional-only, keyword-only, annotated, and asynchronous function
+        definitions are now inspected, and findings point at the literal
+        default value.
+
     """
     # looks for "def function(candidate='some_string')"
 
-    # this pads the list of default values with "None" if nothing is given
-    defs = [None] * (
-        len(context.node.args.args) - len(context.node.args.defaults)
+    args = context.node.args
+    # regular positional parameters share their defaults with positional-only
+    # ones, so pair the combined list against the (right-aligned) defaults
+    positional = list(args.posonlyargs) + list(args.args)
+    padded_defaults = [None] * (len(positional) - len(args.defaults)) + list(
+        args.defaults
     )
-    defs.extend(context.node.args.defaults)
+    pairs = list(zip(positional, padded_defaults))
+    # keyword-only parameters have their own defaults, where None marks a
+    # required keyword-only parameter rather than a "None" default
+    pairs.extend(zip(args.kwonlyargs, args.kw_defaults))
 
-    # go through all (param, value)s and look for candidates
-    for key, val in zip(context.node.args.args, defs):
-        if isinstance(key, (ast.Name, ast.arg)):
-            # Skip if the default value is None
-            if val is None or (
-                isinstance(val, ast.Constant) and val.value is None
-            ):
-                continue
-            if (
-                isinstance(val, ast.Constant)
-                and isinstance(val.value, str)
-                and RE_CANDIDATES.search(key.arg)
-            ):
-                return _report(val.value)
+    for key, val in pairs:
+        # Skip if the default value is None or not a string literal
+        if not (isinstance(val, ast.Constant) and isinstance(val.value, str)):
+            continue
+        if RE_CANDIDATES.search(key.arg):
+            return _report(val.value, lineno=val.lineno)
